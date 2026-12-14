@@ -9,7 +9,7 @@ from subprocess import CalledProcessError, TimeoutExpired
 PROMPT_FILE = Path.home() / ".revisor"
 LOG_FILE    = Path.home() / ".revisor.log"
 
-MODEL   = os.getenv("REVISOR_MODEL", "gpt-5")
+MODEL   = os.getenv("REVISOR_MODEL", "gpt-6.2-sol")
 API_KEY = os.getenv("OPENAI_API_KEY") or subprocess.run(
     ["secret-tool", "lookup", "service", "revisor", "key", "api-key"],
     capture_output=True, text=True, timeout=2,
