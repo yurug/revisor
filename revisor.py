@@ -10,7 +10,10 @@ PROMPT_FILE = Path.home() / ".revisor"
 LOG_FILE    = Path.home() / ".revisor.log"
 
 MODEL   = os.getenv("REVISOR_MODEL", "gpt-5")
-API_KEY = os.getenv("OPENAI_API_KEY")
+API_KEY = os.getenv("OPENAI_API_KEY") or subprocess.run(
+    ["secret-tool", "lookup", "service", "revisor", "key", "api-key"],
+    capture_output=True, text=True, timeout=2,
+).stdout.strip() or None
 API_BASE= os.getenv("OPENAI_BASE", "https://api.openai.com/v1")
 ECHO    = os.getenv("REVISOR_ECHO", "0") == "1"  # also print revised text to stdout
 
