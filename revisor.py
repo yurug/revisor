@@ -28,6 +28,9 @@ ECHO    = os.getenv("REVISOR_ECHO", "0") == "1"  # also print revised text to st
 
 def log(msg):
     """Appends a timestamped message to the log file ~/.revise.log."""
+    # NF-SECURITY: the key must never reach the log, whatever the message embeds.
+    if API_KEY:
+        msg = msg.replace(API_KEY, "<redacted>")
     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with open(LOG_FILE, "a", encoding="utf-8") as f:
         f.write(f"[{ts}] {msg}\n")
@@ -36,11 +39,11 @@ def whereis(cmd):
     """Checks if a command exists in the user's PATH."""
     return subprocess.run(["bash","-lc", f"command -v {cmd} >/dev/null 2>&1"]).returncode == 0
 
-def run(cmd, timeout=1.0, check=True, text=True, capture_output=True, stdin=None):
+def run(cmd, timeout=1.0, check=True, text=True, capture_output=True, stdin=None, env=None):
     """Executes a command, captures its output, and handles errors."""
     try:
         return subprocess.run(cmd, timeout=timeout, check=check, text=text,
-                              capture_output=capture_output, input=stdin)
+                              capture_output=capture_output, input=stdin, env=env)
     except TimeoutExpired:
         log(f"TIMEOUT: {' '.join(cmd)}")
         raise
@@ -117,10 +120,6 @@ def ask_llm(system_prompt, user_text):
     if in_len > 500:
         log_text += "..."
     log(f"LLM request: model={MODEL}, in_len={in_len}, text={log_text!r}")
-    headers = [
-        "Content-Type: application/json",
-        f"Authorization: Bearer {API_KEY}"
-    ]
     body = {
         "model": MODEL,
         "input": [
@@ -130,8 +129,14 @@ def ask_llm(system_prompt, user_text):
     }
     try:
         json_body = json.dumps(body)
-        curl_cmd = f'curl -sS -X POST "{API_BASE}/responses" -H "{headers[0]}" -H "{headers[1]}" -d @-'
-        out = run(["bash", "-lc", curl_cmd], timeout=120.0, stdin=json_body)
+        # NF-SECURITY: the key travels through the environment and a bash process
+        # substitution, so it appears neither in argv (ps) nor in logged commands.
+        # printf is a bash builtin: it does not spawn a process showing the key.
+        curl_cmd = (f'curl -sS -X POST "{API_BASE}/responses" '
+                    '-H "Content-Type: application/json" '
+                    """-H @<(printf 'Authorization: Bearer %s' "$REVISOR_CURL_KEY") -d @-""")
+        out = run(["bash", "-lc", curl_cmd], timeout=120.0, stdin=json_body,
+                  env={**os.environ, "REVISOR_CURL_KEY": API_KEY or ""})
         data = json.loads(out.stdout)
         log(f"LLM response keys={list(data.keys())}")
 
@@ -161,10 +166,10 @@ def ask_llm(system_prompt, user_text):
     return ""
 
 
-def notify_i3bar():
-    """Shows a brief notification in the i3bar via i3blocks, auto-clears after 5s."""
+def notify_i3bar(ok):
+    """Shows success or failure (ok) in the i3bar via i3blocks, auto-clears after 5s."""
     state_file = Path("/tmp/revisor-notify")
-    state_file.write_text("✓ revised")
+    state_file.write_text("✓ revised" if ok else "✗ failed")
     # Signal i3blocks to refresh (signal=3 → SIGRTMIN+3)
     subprocess.run(["pkill", "-RTMIN+3", "i3blocks"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -221,7 +226,8 @@ def main():
         log("No source text captured; abort."); sys.exit(0)
 
     revised = ask_llm(sys_prompt, src)
-    notify_i3bar()
+    # An empty revision means the call failed: say so, since the source is pasted back.
+    notify_i3bar(bool(revised.strip()))
 
     if not revised.strip():
         log("LLM returned empty; fallback to source.")
